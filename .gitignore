@@ -1,0 +1,16 @@
+# Build artifacts
+engine/build/
+bin/
+
+# Go
+gopath/
+
+# Model files (large binaries — download, don't commit)
+models/*.gguf
+models/adapters/*.gguf
+
+# Environment
+.env
+
+# OS
+.DS_Store
