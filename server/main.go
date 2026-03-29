@@ -73,7 +73,12 @@ func main() {
 	// The (value, error) pattern is Go's primary error handling mechanism.
 	// You check `err != nil` after every call that can fail. Verbose, but explicit.
 	//
-	engine, err := bridge.NewEngine("models/moondream2-q4_k_m.gguf")
+	// Model path — use env var or default to TinyLlama for Phase 2 testing
+	modelPath := os.Getenv("FITOS_MODEL_PATH")
+	if modelPath == "" {
+		modelPath = "models/tinyllama-1.1b-q4_k_m.gguf"
+	}
+	engine, err := bridge.NewEngine(modelPath)
 	if err != nil {
 		log.Fatalf("Failed to initialize engine: %v", err)
 	}
@@ -109,6 +114,7 @@ func main() {
 	//
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v1/health", handlers.Health(engine))
+	mux.HandleFunc("/api/v1/complete", handlers.Complete(engine))
 
 	// ─── GRACEFUL SHUTDOWN ──────────────────────────────────────────────
 	//

@@ -142,10 +142,12 @@ func NewEngine(modelPath string) (*Engine, error) {
 
 	// Build the C config struct. Go can create C structs directly via cgo.
 	// Each field is accessed as C.<struct>.<field>.
+	// n_gpu_layers = 0 for CPU-only (WSL Linux, no GPU)
+	// On Mac Mini with Metal, set to -1 to offload all layers to GPU
 	config := C.fitos_engine_config_t{
 		model_path:        cModelPath,
 		lora_adapter_path: nil, // NULL in C — no LoRA adapter for Phase 1
-		n_gpu_layers:      C.int(-1),
+		n_gpu_layers:      C.int(0),
 		n_threads:         C.int(4),
 		context_size:      C.int(2048),
 	}
@@ -223,4 +225,37 @@ func (e *Engine) Echo(input string) (string, error) {
 	//
 	result := C.GoStringN(outBuf, C.int(bufSize))
 	return result, nil
+}
+
+// Complete runs text-only inference — sends a prompt, gets a completion back.
+// This is the Phase 2 test function. In Phase 3, AnalyzeImage will handle vision.
+//
+// maxTokens controls how many tokens the model generates. 0 = default (256).
+// The output buffer is 8KB — enough for meal analysis JSON responses.
+func (e *Engine) Complete(prompt string, maxTokens int) (string, error) {
+	if e.handle == nil {
+		return "", errors.New("engine not initialized")
+	}
+
+	cPrompt := C.CString(prompt)
+	defer C.free(unsafe.Pointer(cPrompt))
+
+	// 8KB output buffer — meal analysis JSON is typically 1-2KB
+	bufSize := C.size_t(8192)
+	outBuf := (*C.char)(C.malloc(bufSize))
+	defer C.free(unsafe.Pointer(outBuf))
+
+	rc := C.fitos_engine_complete(
+		e.handle,
+		cPrompt,
+		outBuf,
+		&bufSize,
+		C.int(maxTokens),
+	)
+
+	if rc != C.FITOS_OK {
+		return "", fmt.Errorf("completion failed with code %d", int(rc))
+	}
+
+	return C.GoStringN(outBuf, C.int(bufSize)), nil
 }

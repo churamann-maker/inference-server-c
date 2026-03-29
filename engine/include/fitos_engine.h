@@ -149,6 +149,24 @@ int fitos_engine_analyze_image(
     size_t         *out_len
 );
 
+/* ─── Text Completion (Phase 2) ─────────────────────────────────────────────
+ *
+ * Run text-only inference — send a prompt, get a completion back.
+ * Used for testing model loading before we add vision in Phase 3.
+ *
+ * prompt:    null-terminated input text
+ * out_text:  caller-allocated buffer for the model's text response
+ * out_len:   IN = buffer capacity, OUT = actual bytes written
+ * max_tokens: maximum number of tokens to generate (0 = use default 256)
+ */
+int fitos_engine_complete(
+    fitos_engine_t *engine,
+    const char     *prompt,
+    char           *out_text,
+    size_t         *out_len,
+    int             max_tokens
+);
+
 /* ─── LoRA Hot-Reload (Phase 5) ─────────────────────────────────────────────
  *
  * Atomically swaps the active LoRA adapter. Thread-safe: uses a read-write

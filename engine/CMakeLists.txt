@@ -1,111 +1,96 @@
 # ─── CMakeLists.txt — Build system for the C inference engine ─────────────────
 #
-# === C BUILD CONCEPTS FOR JAVA DEVELOPERS ===
+# Phase 2: Now includes llama.cpp as a subdirectory and links against it.
 #
-# In Java, you compile with `javac` and the JVM handles linking. In C, there are
-# TWO separate steps:
+# === NEW CMAKE CONCEPTS ===
 #
-#   1. COMPILATION: each .c file is compiled independently into an "object file" (.o)
-#      The compiler only sees what's #included — it has no global view of the project.
+# add_subdirectory(path) — "include this other CMake project as part of our build."
+#   llama.cpp has its own CMakeLists.txt. This command tells CMake to process it
+#   and make its build targets (libraries) available to us.
+#   Java analogy: adding a module dependency in a multi-module Maven/Gradle project.
 #
-#   2. LINKING: object files are combined into a final artifact:
-#      - Executable (like a Java JAR with a main class)
-#      - Static library (.a) — bundled into the consumer at compile time
-#      - Shared library (.so/.dylib) — loaded at runtime (like a Java dependency JAR)
+# target_link_libraries(us them) — "when linking our library, also include theirs."
+#   This is how dependencies are connected. Our fitos_engine needs symbols from
+#   llama (the LLM runtime) and ggml (the tensor math library).
+#   Java analogy: adding a dependency in pom.xml/build.gradle.
 #
-# CMake is a build GENERATOR — it doesn't compile anything itself. It generates
-# platform-specific build files (Makefiles on Linux/Mac, Visual Studio projects
-# on Windows) that then invoke the actual compiler (gcc/clang).
-#
-# Think of CMake as the equivalent of Maven's pom.xml or Gradle's build.gradle:
-# it declares WHAT to build, not HOW (the platform-specific toolchain handles HOW).
-#
-# ─── CMake Commands Cheat Sheet ──────────────────────────────────────────────
-#
-# cmake_minimum_required()  — "requires Maven 3.x+" equivalent
-# project()                 — "groupId + artifactId" equivalent
-# set()                     — define a variable
-# add_library()             — "this project produces a library" (like packaging=jar)
-# target_include_directories() — "where to find header files" (like classpath)
-# target_compile_options()  — compiler flags (no Java equivalent — javac has few flags)
+# set(CACHE) — "set a variable that persists across CMake runs and can be overridden."
+#   We use this to configure llama.cpp's build options (disable Metal, enable CPU, etc.)
+#   without modifying llama.cpp's own CMakeLists.txt.
+#   Java analogy: Maven properties (-Dproperty=value) or Gradle ext variables.
 # ─────────────────────────────────────────────────────────────────────────────
 
 cmake_minimum_required(VERSION 3.16)
 
-# project(<name> <languages>)
-# C = we're writing C code. In Phase 2 we'll add CXX (C++) for llama.cpp.
-project(fitos_engine C)
+# Added CXX (C++) because llama.cpp is C++
+project(fitos_engine C CXX)
 
-# C17 standard — like specifying Java 17 source/target compatibility.
-# C has evolved: C89 → C99 → C11 → C17 → C23. Each adds features.
-# C17 is the current "safe default" — modern enough, widely supported.
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-# ─── Compiler Warnings ──────────────────────────────────────────────────────
-#
-# Java has @SuppressWarnings. C has the opposite philosophy: you OPT IN to warnings.
-# Without these flags, the compiler is lenient and lets many bugs through silently.
-#
-# -Wall    = "all" common warnings (misleading name — it's not actually ALL warnings)
-# -Wextra  = additional warnings beyond -Wall
-# -Werror  = treat warnings AS errors — code won't compile if there are warnings
-#            This is strict, but it forces clean code. Like Java's -Werror equivalent.
-# -pedantic = warn about non-standard C extensions
-#
-# In production C codebases, these flags are standard. Writing C without warnings
-# enabled is like writing Java without a linter — technically possible, practically reckless.
-#
-add_compile_options(-Wall -Wextra -pedantic)
+# Warnings for OUR code only (not llama.cpp — their code has its own warnings)
+# We'll apply these per-target instead of globally
+# add_compile_options(-Wall -Wextra -pedantic)
 
-# ─── Build the static library ───────────────────────────────────────────────
+# ─── llama.cpp configuration ─────────────────────────────────────────────────
 #
-# add_library(<name> STATIC <source files>)
+# These CACHE variables override llama.cpp's defaults BEFORE add_subdirectory()
+# processes its CMakeLists.txt. It's like passing -D flags to cmake.
 #
-# STATIC = produce a .a file (archive of object files).
-# When the Go binary links against this, the C code is COPIED INTO the Go binary.
-# The final binary is self-contained — no external .so/.dylib needed at runtime.
+# On this WSL Linux machine: CPU only (no Metal, no CUDA)
+# On Mac Mini: set GGML_METAL=ON
 #
-# Java analogy: a "fat JAR" that bundles all dependencies inside itself.
-# The alternative (SHARED) would be like a separate JAR on the classpath at runtime.
+# BUILD_SHARED_LIBS=OFF ensures llama.cpp builds static libraries (.a)
+# that get bundled into our final binary. No runtime dependencies.
 #
-# For Phase 1, we only have engine.c. In later phases we'll add:
-#   src/vision.c src/lora.c src/inference.c src/memory.c
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "Build static libraries")
+set(GGML_METAL OFF CACHE BOOL "Disable Metal (not available on Linux)")
+set(GGML_CUDA OFF CACHE BOOL "Disable CUDA (no NVIDIA GPU)")
+set(GGML_ACCELERATE OFF CACHE BOOL "Disable Apple Accelerate (Linux)")
+set(LLAMA_BUILD_TESTS OFF CACHE BOOL "Skip llama.cpp tests")
+set(LLAMA_BUILD_EXAMPLES OFF CACHE BOOL "Skip llama.cpp examples")
+set(LLAMA_BUILD_SERVER OFF CACHE BOOL "Skip llama.cpp built-in server")
+
+# ─── Include llama.cpp as a subproject ───────────────────────────────────────
 #
+# This processes llama.cpp's CMakeLists.txt and makes its targets available:
+#   - llama (the main LLM library)
+#   - ggml (tensor math library — the compute backend)
+#   - common (utility functions — we may not need this)
+#
+add_subdirectory(third_party/llama.cpp)
+
+# ─── Our static library ─────────────────────────────────────────────────────
 add_library(fitos_engine STATIC
     src/engine.c
+    src/memory.c
 )
 
-# ─── Header Search Path ─────────────────────────────────────────────────────
-#
-# target_include_directories(<target> PUBLIC <path>)
-#
-# Tells the compiler: "when you see #include "fitos_engine.h", look in this directory."
-#
-# PUBLIC = any target that links against fitos_engine ALSO gets this include path.
-# This is important for cgo — when Go's C compiler processes our header, it needs
-# to know where to find it.
-#
-# Java analogy: adding a directory to the classpath.
-#
+# Apply strict warnings only to our code, not llama.cpp
+target_compile_options(fitos_engine PRIVATE -Wall -Wextra)
+
+# ─── Include paths ───────────────────────────────────────────────────────────
 target_include_directories(fitos_engine PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 
-# ─── Phase 2+ additions (commented out for now) ─────────────────────────────
+# llama.cpp headers — needed for #include "llama.h"
+target_include_directories(fitos_engine PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/llama.cpp/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/llama.cpp/ggml/include
+)
+
+# ─── Link against llama.cpp ──────────────────────────────────────────────────
 #
-# In Phase 2, we'll add:
-#   add_subdirectory(third_party/llama.cpp)      # llama.cpp as a CMake subproject
-#   target_link_libraries(fitos_engine llama ggml) # link against llama.cpp
+# Our engine depends on llama (model loading, inference) and ggml (tensor ops).
+# The linker will pull in the required symbols from these libraries.
 #
-# On macOS (M4 Mac Mini), we'll also add:
-#   target_link_libraries(fitos_engine
-#       "-framework Metal"
-#       "-framework MetalKit"
-#       "-framework Accelerate"
-#       "-framework Foundation"
-#   )
+# We also need the math library (-lm) and pthreads (-lpthread) which
+# llama.cpp/ggml use internally on Linux.
 #
-# For PGVector client:
-#   find_package(PostgreSQL REQUIRED)
-#   target_link_libraries(fitos_engine PostgreSQL::PostgreSQL)
+target_link_libraries(fitos_engine
+    llama
+    ggml
+)
