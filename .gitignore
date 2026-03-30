@@ -9,6 +9,13 @@ gopath/
 models/*.gguf
 models/adapters/*.gguf
 
+# Python virtual environment
+rag/.venv/
+
+# USDA seed data cache (large, re-downloadable)
+rag/seed/*.zip
+rag/seed/*.json
+
 # Environment
 .env
 

@@ -12,6 +12,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"net/http"
@@ -21,6 +22,7 @@ import (
 
 	"fitos-inference-server/server/bridge"
 	"fitos-inference-server/server/handlers"
+	"fitos-inference-server/server/rag"
 )
 
 // ─── CONSTANTS AND VARIABLES ────────────────────────────────────────────────
@@ -78,7 +80,23 @@ func main() {
 	if modelPath == "" {
 		modelPath = "models/tinyllama-1.1b-q4_k_m.gguf"
 	}
-	engine, err := bridge.NewEngine(modelPath)
+
+	// ─── MULTIMODAL PROJECTOR PATH (Phase 3) ────────────────────────────
+	//
+	// The mmproj file contains the vision encoder weights. It's a separate
+	// GGUF file that gets loaded alongside the text model.
+	//
+	// If not set, the engine runs in text-only mode (Phase 2 behavior).
+	// The /api/v1/analyze endpoint will return an error if called without
+	// a loaded mmproj.
+	//
+	// For Moondream2:
+	//   FITOS_MODEL_PATH=models/moondream2-text-model-q4_k_m.gguf
+	//   FITOS_MMPROJ_PATH=models/moondream2-mmproj-f16.gguf
+	//
+	mmprojPath := os.Getenv("FITOS_MMPROJ_PATH")
+
+	engine, err := bridge.NewEngine(modelPath, mmprojPath)
 	if err != nil {
 		log.Fatalf("Failed to initialize engine: %v", err)
 	}
@@ -95,6 +113,37 @@ func main() {
 
 	log.Println("C inference engine initialized successfully")
 
+	// ─── INITIALIZE RAG CLIENT (Phase 4) ────────────────────────────────
+	//
+	// The RAG client connects to PostgreSQL (pgvector) and the embedding
+	// sidecar service. If either is unavailable, we log a warning and
+	// continue without RAG — the /analyze endpoint will return raw model
+	// output without USDA-grounded macros.
+	//
+	// GRACEFUL DEGRADATION:
+	//   This is a deliberate design choice. The inference server should
+	//   always be able to analyze photos, even if the database is down.
+	//   RAG improves accuracy but isn't required for basic functionality.
+	//
+	//   Java analogy: like having a @ConditionalOnBean(DataSource.class)
+	//   that makes the nutrition grounding optional. If the DB bean isn't
+	//   available, the app starts without it.
+	//
+	var ragClient *rag.Client
+	pgConnStr := rag.DefaultConnStr()
+	embedURL := rag.DefaultEmbedURL()
+
+	ragCtx := context.Background()
+	rc, err := rag.NewClient(ragCtx, pgConnStr, embedURL)
+	if err != nil {
+		log.Printf("WARNING: RAG client not available (database may not be running): %v", err)
+		log.Println("  → /api/v1/analyze will return raw model output without USDA macros")
+	} else {
+		ragClient = rc
+		defer ragClient.Close(ragCtx)
+		log.Println("RAG client connected to PostgreSQL")
+	}
+
 	// ─── HTTP ROUTING ───────────────────────────────────────────────────
 	//
 	// Go's standard library includes a production-quality HTTP server.
@@ -103,18 +152,15 @@ func main() {
 	// http.NewServeMux() creates a URL router (multiplexer).
 	// mux.HandleFunc(pattern, handler) registers a route.
 	//
-	// Java equivalent:
-	//   @Bean RouterFunction<ServerResponse> routes() {
-	//       return route(GET("/api/v1/health"), this::health);
-	//   }
-	//
 	// Go's built-in mux is simple — it only matches URL prefixes, not HTTP methods.
 	// For production, many Go projects use chi or gorilla/mux for method routing.
-	// For Phase 1, the standard library is sufficient.
 	//
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v1/health", handlers.Health(engine))
 	mux.HandleFunc("/api/v1/complete", handlers.Complete(engine))
+	mux.HandleFunc("/api/v1/analyze", handlers.Analyze(engine, ragClient))
+	mux.HandleFunc("/api/v1/reload-lora", handlers.ReloadLoRA(engine))
+	mux.HandleFunc("/api/v1/feedback", handlers.Feedback(ragClient))
 
 	// ─── GRACEFUL SHUTDOWN ──────────────────────────────────────────────
 	//

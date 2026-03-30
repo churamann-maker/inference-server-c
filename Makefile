@@ -54,18 +54,20 @@ engine:
 #   -o = output binary path (like mvn package producing target/app.jar)
 #   ./server/ = the package to build (contains package main)
 #
-# Phase 2: Now links against llama.cpp (llama + ggml) plus system libs.
+# Phase 3: Now also links against mtmd (multimodal) for vision support.
 # The llama.cpp libraries are built into engine/build/third_party/llama.cpp/
+# mtmd is built into engine/build/third_party/llama.cpp/tools/mtmd/
 # -lstdc++ is needed because llama.cpp is C++ (Go's linker needs this explicitly)
 # -lm = math library (used by ggml for exp, log, sqrt, etc.)
 # -lpthread = POSIX threads (used by ggml for parallel tensor ops)
 server: engine
 	@echo "=== Building Go server ==="
 	CGO_ENABLED=1 \
-	CGO_CFLAGS="-I$(PWD)/engine/include -I$(PWD)/engine/third_party/llama.cpp/include" \
+	CGO_CFLAGS="-I$(PWD)/engine/include -I$(PWD)/engine/third_party/llama.cpp/include -I$(PWD)/engine/third_party/llama.cpp/tools/mtmd" \
 	CGO_LDFLAGS="-L$(PWD)/engine/build -lfitos_engine \
 		-L$(PWD)/engine/build/third_party/llama.cpp/src -lllama \
 		-L$(PWD)/engine/build/third_party/llama.cpp/ggml/src -lggml -lggml-base -lggml-cpu \
+		-L$(PWD)/engine/build/third_party/llama.cpp/tools/mtmd -lmtmd \
 		-lstdc++ -lm -lpthread -lgomp" \
 	go build -o bin/fitos-server ./server/
 	@echo "=== Go server built: bin/fitos-server ==="
@@ -76,10 +78,11 @@ test-c: engine
 
 test-go: engine
 	CGO_ENABLED=1 \
-	CGO_CFLAGS="-I$(PWD)/engine/include -I$(PWD)/engine/third_party/llama.cpp/include" \
+	CGO_CFLAGS="-I$(PWD)/engine/include -I$(PWD)/engine/third_party/llama.cpp/include -I$(PWD)/engine/third_party/llama.cpp/tools/mtmd" \
 	CGO_LDFLAGS="-L$(PWD)/engine/build -lfitos_engine \
 		-L$(PWD)/engine/build/third_party/llama.cpp/src -lllama \
 		-L$(PWD)/engine/build/third_party/llama.cpp/ggml/src -lggml -lggml-base -lggml-cpu \
+		-L$(PWD)/engine/build/third_party/llama.cpp/tools/mtmd -lmtmd \
 		-lstdc++ -lm -lpthread -lgomp" \
 	go test ./server/...
 

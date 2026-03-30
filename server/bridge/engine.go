@@ -116,7 +116,23 @@ type Engine struct {
 //   Java:   Engine engine = new Engine(config);  // throws on failure
 //   Go:     engine, err := NewEngine(config)     // err != nil on failure
 //
-func NewEngine(modelPath string) (*Engine, error) {
+// NewEngine creates and initializes the C inference engine.
+//
+// modelPath:  path to the GGUF text model file (required)
+// mmprojPath: path to the multimodal projector GGUF file (optional — "" for text-only)
+//
+// When mmprojPath is provided, the engine supports vision (AnalyzeImage).
+// When empty, only text completion (Complete) is available.
+//
+// VARIADIC PATTERN (overloading workaround):
+//   Go has no method overloading. To keep backward compatibility with Phase 2
+//   callers that only pass modelPath, we could use variadic args:
+//     func NewEngine(modelPath string, opts ...string) (*Engine, error)
+//   But that's less readable. Instead, we add the parameter explicitly and
+//   update the one caller (main.go). In Go, changing function signatures
+//   and fixing callers is preferred over cleverness.
+//
+func NewEngine(modelPath string, mmprojPath string) (*Engine, error) {
 	// ─── C.CString ──────────────────────────────────────────────────────
 	//
 	// Go strings and C strings are fundamentally different:
@@ -140,13 +156,28 @@ func NewEngine(modelPath string) (*Engine, error) {
 	cModelPath := C.CString(modelPath)
 	defer C.free(unsafe.Pointer(cModelPath))
 
+	// ─── CONDITIONAL C STRING ALLOCATION ────────────────────────────────
+	//
+	// mmproj_path is optional. In Go, "" means "not provided." In C, NULL
+	// means "not provided." We only allocate a C string if the Go string
+	// is non-empty. If empty, we pass nil (which cgo converts to C NULL).
+	//
+	// This pattern is common when bridging Go's zero-value semantics
+	// (empty string) to C's null-pointer semantics (NULL = absent).
+	//
+	var cMmprojPath *C.char
+	if mmprojPath != "" {
+		cMmprojPath = C.CString(mmprojPath)
+		defer C.free(unsafe.Pointer(cMmprojPath))
+	}
+
 	// Build the C config struct. Go can create C structs directly via cgo.
-	// Each field is accessed as C.<struct>.<field>.
 	// n_gpu_layers = 0 for CPU-only (WSL Linux, no GPU)
 	// On Mac Mini with Metal, set to -1 to offload all layers to GPU
 	config := C.fitos_engine_config_t{
 		model_path:        cModelPath,
-		lora_adapter_path: nil, // NULL in C — no LoRA adapter for Phase 1
+		mmproj_path:       cMmprojPath,
+		lora_adapter_path: nil, // NULL in C — no LoRA adapter yet (Phase 5)
 		n_gpu_layers:      C.int(0),
 		n_threads:         C.int(4),
 		context_size:      C.int(2048),
@@ -227,6 +258,79 @@ func (e *Engine) Echo(input string) (string, error) {
 	return result, nil
 }
 
+// AnalyzeImage sends image bytes + a text prompt through the vision pipeline.
+//
+// This is the Phase 3 core function — it calls fitos_engine_analyze_image in C,
+// which uses the mtmd library to:
+//   1. Decode the image (JPEG/PNG → RGB pixels)
+//   2. Encode it through the vision model (mmproj)
+//   3. Feed image embeddings + prompt text into the language model
+//   4. Generate a text response
+//
+// MEMORY FLOW (important for understanding Go↔C boundary):
+//
+//   imageData []byte  ← Go slice: pointer + length + capacity
+//       │
+//       ▼
+//   C.CBytes(imageData) → unsafe.Pointer to C-heap copy
+//       │                  (Go GC can't touch this memory)
+//       ▼
+//   fitos_engine_analyze_image()  ← C function receives raw pointer + length
+//       │
+//       ▼
+//   outBuf (*C.char)  ← C-heap buffer we allocated for the response
+//       │
+//       ▼
+//   C.GoStringN(outBuf, len) → Go string (copied back to Go-managed memory)
+//
+//   After the calls, we C.free() both CBytes and outBuf.
+//
+// WHY C.CBytes instead of passing the Go slice directly?
+//   Go's garbage collector can MOVE memory at any time. If we passed a pointer
+//   into a Go slice to C, the GC might move the slice while C is reading it.
+//   C.CBytes copies the data to the C heap where the GC can't touch it.
+//   This is the safe pattern — always copy across the Go↔C boundary.
+//
+//   Java analogy: when calling JNI, you use GetByteArrayElements() to get a
+//   pinned copy of a byte[] that the JVM won't move during the native call.
+//
+func (e *Engine) AnalyzeImage(imageData []byte, prompt string) (string, error) {
+	if e.handle == nil {
+		return "", errors.New("engine not initialized")
+	}
+
+	if len(imageData) == 0 {
+		return "", errors.New("image data is empty")
+	}
+
+	// Copy image bytes to C heap (safe from Go GC)
+	cImageData := C.CBytes(imageData)
+	defer C.free(cImageData)
+
+	cPrompt := C.CString(prompt)
+	defer C.free(unsafe.Pointer(cPrompt))
+
+	// 16KB output buffer — vision model responses can be longer than text-only
+	bufSize := C.size_t(16384)
+	outBuf := (*C.char)(C.malloc(bufSize))
+	defer C.free(unsafe.Pointer(outBuf))
+
+	rc := C.fitos_engine_analyze_image(
+		e.handle,
+		(*C.uint8_t)(cImageData),
+		C.size_t(len(imageData)),
+		cPrompt,
+		outBuf,
+		&bufSize,
+	)
+
+	if rc != C.FITOS_OK {
+		return "", fmt.Errorf("image analysis failed with code %d", int(rc))
+	}
+
+	return C.GoStringN(outBuf, C.int(bufSize)), nil
+}
+
 // Complete runs text-only inference — sends a prompt, gets a completion back.
 // This is the Phase 2 test function. In Phase 3, AnalyzeImage will handle vision.
 //
@@ -258,4 +362,34 @@ func (e *Engine) Complete(prompt string, maxTokens int) (string, error) {
 	}
 
 	return C.GoStringN(outBuf, C.int(bufSize)), nil
+}
+
+// ReloadLoRA hot-swaps the LoRA adapter on the C engine.
+//
+// This triggers the pthread write lock in C:
+//   1. Wait for all in-flight inference requests to finish (read locks released)
+//   2. Block new inference requests
+//   3. Load new adapter, apply to context, free old
+//   4. Release write lock — new requests use the updated adapter
+//
+// If loraPath is empty, the current adapter is removed (base model only).
+// If loading fails, the previous adapter remains active — atomic swap.
+//
+func (e *Engine) ReloadLoRA(loraPath string) error {
+	if e.handle == nil {
+		return errors.New("engine not initialized")
+	}
+
+	var cLoraPath *C.char
+	if loraPath != "" {
+		cLoraPath = C.CString(loraPath)
+		defer C.free(unsafe.Pointer(cLoraPath))
+	}
+
+	rc := C.fitos_engine_reload_lora(e.handle, cLoraPath)
+	if rc != C.FITOS_OK {
+		return fmt.Errorf("LoRA reload failed with code %d", int(rc))
+	}
+
+	return nil
 }

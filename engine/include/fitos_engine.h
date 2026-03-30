@@ -67,11 +67,13 @@ typedef struct fitos_engine fitos_engine_t;
  * promises not to modify the string you pass in."
  *
  * Java analogy:
- *   public record EngineConfig(String modelPath, String loraAdapterPath,
+ *   public record EngineConfig(String modelPath, String mmprojPath,
+ *                               String loraAdapterPath,
  *                               int nGpuLayers, int nThreads, int contextSize) {}
  */
 typedef struct {
     const char *model_path;           /* Path to the .gguf model file */
+    const char *mmproj_path;          /* Path to multimodal projector file (NULL = text-only) */
     const char *lora_adapter_path;    /* Path to LoRA adapter (NULL = no adapter) */
     int         n_gpu_layers;         /* Layers to offload to Metal GPU (-1 = all) */
     int         n_threads;            /* CPU threads for non-GPU operations */
@@ -129,16 +131,32 @@ int fitos_engine_echo(
     size_t         *out_len
 );
 
-/* ─── Image Analysis (Phase 3 — will be implemented later) ──────────────────
+/* ─── Image Analysis (Phase 3) ──────────────────────────────────────────────
  *
- * Placeholder declaration. We declare it now so the header is complete,
- * but the implementation will come in Phase 3.
+ * Analyzes a meal photo using the multimodal pipeline:
+ *   1. Decode JPEG/PNG bytes to RGB pixels (via stb_image inside mtmd)
+ *   2. Preprocess for the vision encoder (SigLIP resize + normalize)
+ *   3. Encode the image through the vision model (mmproj)
+ *   4. Feed image embeddings + text prompt into the language model
+ *   5. Generate text response autoregressively
+ *
+ * The mtmd (multimodal) library from llama.cpp handles steps 1-4.
+ * We handle the autoregressive generation in step 5.
+ *
+ * REQUIRES: mmproj_path must be set in the config when calling init.
+ * If the engine was initialized without a mmproj, this returns FITOS_ERR_IMAGE_DECODE.
  *
  * image_data: raw JPEG/PNG bytes (NOT base64 — raw file bytes)
  * image_len:  byte count of image_data
- * prompt:     null-terminated text prompt for the model
+ * prompt:     null-terminated text prompt — must contain "<__media__>" marker
+ *             where the image should be inserted in the conversation
  * out_text:   caller-allocated buffer for the model's text response
  * out_len:    IN = buffer capacity, OUT = actual bytes written
+ *
+ * Java analogy: imagine a method that takes a byte[] (image file) and a String
+ * (prompt), runs it through a vision+language model pipeline, and returns
+ * the model's text response. But since C has no return values for complex
+ * types, we use the out-parameter pattern (caller provides the buffer).
  */
 int fitos_engine_analyze_image(
     fitos_engine_t *engine,

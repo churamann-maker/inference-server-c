@@ -1,0 +1,50 @@
+# ─── Docker Compose — PostgreSQL 16 + pgvector ──────────────────────────────
+#
+# Phase 4: RAG pipeline for grounding model output in USDA nutrition data.
+#
+# pgvector is a PostgreSQL extension that adds vector similarity search.
+# It stores 384-dimensional embedding vectors alongside regular columns
+# and supports fast approximate nearest-neighbor queries using IVFFlat indexes.
+#
+# === DOCKER COMPOSE FOR JAVA DEVELOPERS ===
+#
+# Docker Compose is like a multi-service application server config:
+#   - Each "service" is a container (like a microservice)
+#   - "volumes" persist data across container restarts (like a mounted disk)
+#   - "ports" map container ports to host ports (like server.port in application.yml)
+#   - "healthcheck" is like Spring Boot Actuator's /health endpoint
+#
+# The pgvector/pgvector image is PostgreSQL with the vector extension pre-installed.
+# No need to compile pgvector from source — it's ready to use.
+#
+# Usage:
+#   docker compose up -d        # start in background
+#   docker compose down         # stop
+#   docker compose down -v      # stop and DELETE all data
+# ─────────────────────────────────────────────────────────────────────────────
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: fitos-pgvector
+    environment:
+      POSTGRES_DB: fitos
+      POSTGRES_USER: fitos
+      POSTGRES_PASSWORD: fitos_dev
+    ports:
+      - "5432:5432"
+    volumes:
+      # Named volume persists data across container restarts.
+      # Without this, all data is lost when the container stops.
+      - pgdata:/var/lib/postgresql/data
+      # Mount our schema file for easy manual initialization:
+      #   docker exec -i fitos-pgvector psql -U fitos -d fitos < rag/schema.sql
+      - ./rag/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U fitos -d fitos"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  pgdata:

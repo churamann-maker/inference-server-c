@@ -53,12 +53,27 @@ set(LLAMA_BUILD_TESTS OFF CACHE BOOL "Skip llama.cpp tests")
 set(LLAMA_BUILD_EXAMPLES OFF CACHE BOOL "Skip llama.cpp examples")
 set(LLAMA_BUILD_SERVER OFF CACHE BOOL "Skip llama.cpp built-in server")
 
+# ─── Build mtmd (multimodal) tools alongside llama.cpp ───────────────────────
+#
+# Phase 3: We need the mtmd library for vision support.
+# mtmd lives in llama.cpp/tools/mtmd/ and depends on llama + ggml.
+# We must enable LLAMA_BUILD_TOOLS so that the tools/ subdirectory gets
+# processed, which includes mtmd's CMakeLists.txt.
+#
+# LLAMA_BUILD_COMMON is required because the mtmd CLI depends on it.
+# We don't use common ourselves, but CMake needs it to resolve targets.
+#
+set(LLAMA_BUILD_TOOLS ON CACHE BOOL "Build llama.cpp tools (includes mtmd)")
+set(LLAMA_BUILD_COMMON ON CACHE BOOL "Build common lib (required by mtmd CLI)")
+set(LLAMA_TOOLS_INSTALL OFF CACHE BOOL "Don't install llama.cpp tool binaries")
+
 # ─── Include llama.cpp as a subproject ───────────────────────────────────────
 #
 # This processes llama.cpp's CMakeLists.txt and makes its targets available:
 #   - llama (the main LLM library)
 #   - ggml (tensor math library — the compute backend)
-#   - common (utility functions — we may not need this)
+#   - mtmd (multimodal library — vision/audio encoding)
+#   - common (utility functions — needed by mtmd CLI target)
 #
 add_subdirectory(third_party/llama.cpp)
 
@@ -66,6 +81,7 @@ add_subdirectory(third_party/llama.cpp)
 add_library(fitos_engine STATIC
     src/engine.c
     src/memory.c
+    src/lora.c
 )
 
 # Apply strict warnings only to our code, not llama.cpp
@@ -77,9 +93,11 @@ target_include_directories(fitos_engine PUBLIC
 )
 
 # llama.cpp headers — needed for #include "llama.h"
+# mtmd headers — needed for #include "mtmd.h" and "mtmd-helper.h" (Phase 3)
 target_include_directories(fitos_engine PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/llama.cpp/include
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/llama.cpp/ggml/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/llama.cpp/tools/mtmd
 )
 
 # ─── Link against llama.cpp ──────────────────────────────────────────────────
@@ -90,7 +108,14 @@ target_include_directories(fitos_engine PRIVATE
 # We also need the math library (-lm) and pthreads (-lpthread) which
 # llama.cpp/ggml use internally on Linux.
 #
+# ─── Link against llama.cpp + mtmd ───────────────────────────────────────────
+#
+# Phase 3: Added mtmd for multimodal (vision) support.
+# mtmd depends on llama + ggml internally, but we list them explicitly
+# because our engine.c also calls llama.cpp functions directly.
+#
 target_link_libraries(fitos_engine
     llama
     ggml
+    mtmd
 )
